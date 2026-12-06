@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.6.12.580 — 2026-12-06
+
+- Backport the shutdown fix for late pipeline-destruction callbacks to the ReShade 5.x SDK.
+- Synchronize pipeline invalidation with command-list and device tracking cleanup.
+- See [release notes](docs/releases/v1.6.12.580.md) for validation and upgrade instructions.
+
 ## v1.6.11.580 — 2026-11-20
 
 - Add controller button and D-pad shortcuts to toggle groups in the ReShade 5.x build.
