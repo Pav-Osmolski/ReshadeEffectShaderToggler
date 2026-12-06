@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.7.8.680 — 2026-12-06
+
+- Fix the shutdown crash reported in FINAL FANTASY XIV under Wine and DXVK by guarding late pipeline-destruction callbacks.
+- Synchronize pipeline invalidation with command-list and device tracking cleanup.
+- See [release notes](docs/releases/v1.7.8.680.md) for validation and upgrade instructions.
+
 ## v1.7.7.680 — 2026-11-20
 
 - Add controller button and D-pad bindings for toggle groups alongside keyboard shortcuts.

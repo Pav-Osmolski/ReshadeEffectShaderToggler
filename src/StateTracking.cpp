@@ -14,6 +14,9 @@ using namespace StateTracking;
 
 bool state_tracking::track_descriptors = true;
 
+// Protect tracking-data lifetime across device, command-list, and pipeline callbacks.
+static std::mutex tracking_lifetime_mutex;
+
 void state_block::apply_descriptors_dx12_vulkan(command_list* cmd_list) const {
     uint32_t shader_stages_set = 0;
     for (uint32_t stageIdx = 0; stageIdx < ALL_SHADER_STAGES_SIZE; stageIdx++) {
@@ -251,9 +254,9 @@ static inline int32_t get_pipeline_stage_index(pipeline_stage stages) {
 static void on_init_command_list(command_list* cmd_list) {
     cmd_list->create_private_data<state_tracking>();
 
-    auto& deviceState = *cmd_list->get_device()->get_private_data<DeviceStateTracking>();
-    std::unique_lock<std::shared_mutex> lock(deviceState.cmd_list_mutex);
-    deviceState.cmd_lists.emplace(cmd_list);
+    std::lock_guard lock(tracking_lifetime_mutex);
+    if (auto* deviceState = cmd_list->get_device()->get_private_data<DeviceStateTracking>())
+        deviceState->cmd_lists.emplace(cmd_list);
 }
 static void on_destroy_command_list(command_list* cmd_list) {
     auto& previewData = *cmd_list->get_device()->get_private_data<DeviceDataContainer>();
@@ -265,11 +268,13 @@ static void on_destroy_command_list(command_list* cmd_list) {
         previewData.huntPreview.vulkan_capture_pending = false;
         previewData.vulkanPreviewWorkPending.store(false);
     }
+    {
+        std::lock_guard lock(tracking_lifetime_mutex);
+        if (auto* deviceState = cmd_list->get_device()->get_private_data<DeviceStateTracking>())
+            deviceState->cmd_lists.erase(cmd_list);
+    }
+    // D3D9 snapshot destruction can release native graphics objects.
     cmd_list->destroy_private_data<state_tracking>();
-
-    auto& deviceState = *cmd_list->get_device()->get_private_data<DeviceStateTracking>();
-    std::unique_lock<std::shared_mutex> lock(deviceState.cmd_list_mutex);
-    deviceState.cmd_lists.erase(cmd_list);
 }
 
 static void on_bind_render_targets_and_depth_stencil(command_list* cmd_list, uint32_t count, const resource_view* rtvs, resource_view dsv) {
@@ -288,10 +293,13 @@ static void on_bind_pipeline(command_list* cmd_list, pipeline_stage stages, pipe
 }
 
 static void on_destroy_pipeline(device* device, pipeline pipeline) {
-    auto& deviceState = *device->get_private_data<DeviceStateTracking>();
-    std::shared_lock<std::shared_mutex> lock(deviceState.cmd_list_mutex);
+    std::lock_guard lock(tracking_lifetime_mutex);
+    auto* deviceState = device->get_private_data<DeviceStateTracking>();
+    // D3D11 pipelines can still be released after device tracking has been removed.
+    if (deviceState == nullptr)
+        return;
 
-    for (const auto& cmd_list : deviceState.cmd_lists) {
+    for (const auto& cmd_list : deviceState->cmd_lists) {
         auto& state = *cmd_list->get_private_data<state_tracking>();
 
         for (uint32_t s = 0; s < ALL_PIPELINE_STAGES_SIZE; s++) {
@@ -305,10 +313,12 @@ static void on_destroy_pipeline(device* device, pipeline pipeline) {
 
 // static void on_destroy_resource_view(device* device, resource_view view)
 //{
-//     auto& deviceState = *device->get_private_data<DeviceStateTracking>();
-//     std::shared_lock<std::shared_mutex> lock(deviceState.cmd_list_mutex);
+//     std::lock_guard lock(tracking_lifetime_mutex);
+//     auto* deviceState = device->get_private_data<DeviceStateTracking>();
+//     if (deviceState == nullptr)
+//         return;
 //
-//     for (auto& cmd_list : deviceState.cmd_lists)
+//     for (auto& cmd_list : deviceState->cmd_lists)
 //     {
 //         auto& state = *cmd_list->get_private_data<state_tracking>();
 //
@@ -730,10 +740,12 @@ static void on_barrier(command_list* cmd_list, uint32_t count, const resource* r
 }
 
 static void on_init_device(device* device) {
+    std::lock_guard lock(tracking_lifetime_mutex);
     device->create_private_data<DeviceStateTracking>();
 }
 
 static void on_destroy_device(device* device) {
+    std::lock_guard lock(tracking_lifetime_mutex);
     device->destroy_private_data<DeviceStateTracking>();
 }
 
