@@ -117,7 +117,6 @@ struct state_block {
 
 struct __declspec(uuid("EE0C0141-E361-42E5-AF64-25F2F677F37F")) DeviceStateTracking {
     std::unordered_set<reshade::api::command_list*> cmd_lists;
-    std::shared_mutex cmd_list_mutex;
 };
 }
 
