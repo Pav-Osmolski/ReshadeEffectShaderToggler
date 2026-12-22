@@ -776,7 +776,7 @@ static void displaySettings(effect_runtime* runtime) {
 }
 
 static void Init() {
-    reshade::log::message(reshade::log::level::info, "Scene input preview 6 (pre-release): Warframe compositor split with budget-aware active recording capacity.");
+    reshade::log::message(reshade::log::level::info, "Experimental scene input (#22): Warframe compositor split with budget-aware active recording capacity.");
     g_addonUIData.InitializeVulkanSceneTransfers();
     resourceManager.SetVulkanSceneTransfers(g_addonUIData.GetActiveVulkanSceneTransfers());
     resourceManager.SetResourceShim(g_addonUIData.GetResourceShim());

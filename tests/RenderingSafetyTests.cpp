@@ -47,6 +47,12 @@ static void TestPreviewInputs() {
     state.descriptors[3].view = { 99 }; // Combined descriptors use their own payload.
     state.descriptors[4].view = { 99 }; // Sparse/unobserved entry.
     state.descriptors[5].type = descriptor_type::shader_resource_view; // Null view.
+    require(Rendering::ExactTextureBinding(state, 2, 0, 0) == &state.descriptors[0]);
+    for (uint32_t i = 1; i <= 7; ++i)
+        require(!Rendering::ExactTextureBinding(state, 2, 0, i));
+    require(!Rendering::ExactTextureBinding(state, 3, 0, 0));
+    require(!Rendering::ExactTextureBinding(state, 2, 1, 0));
+    require(!Rendering::ExactTextureBinding(state, 2, 0, UINT32_MAX));
     size_t budget = 1024;
     std::vector<uint64_t> views;
     auto scan = Rendering::ScanPreviewInputs(state, 2, budget, [&](uint32_t slot, uint32_t binding, resource_view view) {

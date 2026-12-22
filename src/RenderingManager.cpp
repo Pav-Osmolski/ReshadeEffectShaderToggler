@@ -1,4 +1,5 @@
 #include "RenderingManager.h"
+#include "DescriptorTableCapture.h"
 #include "PipelinePrivateData.h"
 #include "SceneInputPolicy.h"
 #include "SceneInput.h"
@@ -311,6 +312,25 @@ const ResourceViewData RenderingManager::GetCurrentResourceView(command_list* cm
 
     // Only return SRVs in case of bindings
     if (action & MATCH_BINDING && group->getExtractResourceViews()) {
+        if (deviceApi == device_api::d3d12) {
+            if (!state_tracking::descriptor_tracking_enabled())
+                return active_data;
+            const uint32_t stage = group->getSRVShaderStage();
+            if (stage == 0)
+                RefreshSceneInputDescriptors(cmd_list);
+            const auto* input = ExactTextureBinding(state, stage, group->getBindingSRVSlotIndex(),
+                                                    group->getBindingSRVDescriptorIndex());
+            // The game's staging descriptor can have been overwritten after a
+            // table copy. Read the metadata retained at descriptor creation.
+            if (!input || !input->nativeSnapshot)
+                return active_data;
+            const auto texture = input->nativeSnapshot->resource;
+            const auto& view = input->nativeSnapshot->description;
+            if (texture == 0 || view.type != resource_view_type::texture_2d || view.format == format::unknown)
+                return active_data;
+            return {texture, view.format};
+        }
+
         uint32_t stageIndex = std::min(static_cast<uint32_t>(2), group->getSRVShaderStage());
 
         int32_t slot_size = static_cast<int32_t>(state.get_root_table_size_at(stageIndex));
