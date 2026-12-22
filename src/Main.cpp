@@ -203,10 +203,12 @@ static bool onCreateSwapchain(device_api api, swapchain_desc& desc, void* hwnd) 
 static void onInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
     (void)resize;
     resourceManager.OnInitSwapchain(swapchain);
+    Rendering::TrackSceneBackBuffers(swapchain, true);
 }
 
 static void onDestroySwapchain(reshade::api::swapchain* swapchain, bool resize) {
     (void)resize;
+    Rendering::TrackSceneBackBuffers(swapchain, false);
     resourceManager.OnDestroySwapchain(swapchain);
 }
 
@@ -505,8 +507,13 @@ static void onBindRenderTargetsAndDepthStencil(command_list* cmd_list, uint32_t 
     CommandListDataContainer& commandListData = *cmd_list->get_private_data<CommandListDataContainer>();
     DeviceDataContainer& deviceData = *device->get_private_data<DeviceDataContainer>();
 
-    // if (count > 0)
-    //{
+    if (Rendering::WarframeSplitEnabled() && device->get_api() == device_api::d3d12) {
+        // Snapshot at OM bind too. A CPU RTV descriptor may be overwritten
+        // before the draw, even if the game's bound resource has not changed.
+        commandListData.warframeTarget.reset();
+        if (count == 1 && rtvs && rtvs[0] != 0 && dsv == 0)
+            commandListData.warframeTarget = deviceData.warframeBuffers.Find(device->get_resource_from_view(rtvs[0]).handle);
+    }
     if (commandListData.commandQueue & Rendering::CHECK_MATCH_BIND_RENDERTARGET_PREVIEW &&
         !(commandListData.commandQueue & Rendering::CHECK_MATCH_DRAW_PREVIEW)) {
         renderingPreviewManager.UpdatePreview(cmd_list, Rendering::CALL_BIND_RENDER_TARGET, Rendering::MATCH_PREVIEW);
@@ -523,7 +530,6 @@ static void onBindRenderTargetsAndDepthStencil(command_list* cmd_list, uint32_t 
     }
 
     renderingQueueManager.RescheduleGroups(commandListData, deviceData);
-    //}
 }
 
 static void onBarrier(command_list* cmd_list,
@@ -575,8 +581,10 @@ static bool onBeginRenderPass(command_list* cmd_list,
     device* device = cmd_list->get_device();
     CommandListDataContainer& commandListData = *cmd_list->get_private_data<CommandListDataContainer>();
     DeviceDataContainer& deviceData = *device->get_private_data<DeviceDataContainer>();
-    if (device->get_api() == device_api::d3d12)
+    if (device->get_api() == device_api::d3d12) {
+        commandListData.warframeTarget.reset();
         commandListData.d3d12InsideRenderPass = true;
+    }
     const bool vulkan = device->get_api() == device_api::vulkan;
     const bool resuming = vulkan && (flags & render_pass_flags::resume) != render_pass_flags::none;
     const bool suspending = vulkan && (flags & render_pass_flags::suspend) != render_pass_flags::none;

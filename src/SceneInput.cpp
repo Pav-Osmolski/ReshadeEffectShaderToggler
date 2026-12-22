@@ -20,6 +20,25 @@ using Microsoft::WRL::ComPtr;
 #pragma comment(lib, "dxgi.lib")
 
 namespace Rendering {
+void TrackSceneBackBuffers(swapchain* chain, bool initialize) {
+    device* dev = chain->get_device();
+    if (!WarframeSplitEnabled() || dev->get_api() != device_api::d3d12)
+        return;
+    auto& buffers = dev->get_private_data<DeviceDataContainer>()->warframeBuffers;
+    std::vector<uint64_t> eligible;
+    if (initialize && reinterpret_cast<ID3D12Device*>(dev->get_native())->GetNodeCount() == 1) {
+        const auto count = chain->get_back_buffer_count();
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto buffer = chain->get_back_buffer(i);
+            if (buffer == 0) continue;
+            const auto d = reinterpret_cast<ID3D12Resource*>(buffer.handle)->GetDesc();
+            if (EligibleSceneBackBuffer(d))
+                eligible.push_back(buffer.handle);
+        }
+    }
+    buffers.Replace(chain, eligible);
+}
+
 void RefreshSceneInputDescriptors(command_list* cmd) {
     auto& state = *cmd->get_private_data<state_tracking>();
     const auto& tracker = *cmd->get_device()->get_private_data<descriptor_tracking>();
@@ -51,7 +70,7 @@ struct SceneInputStorage {
     uint32_t width = 0, height = 0;
     format pixelFormat = format::unknown;
     uint64_t bytes = 0;
-    SceneInputOwnership lifetime;
+    SceneImageLifetime lifetime;
 
     void Dispose() {
         if (!dev) return;
@@ -96,6 +115,7 @@ class SceneInputPool {
     std::unordered_map<command_queue*, std::shared_ptr<SceneFence>> fences;
     uint64_t bytes = 0;
     uint64_t imageReuses = 0, gpuHandoffs = 0, pressureSkips = 0;
+    uint64_t destinationReuses = 0, splitFallbacks = 0;
     std::string lastPressure;
     ComPtr<IDXGIAdapter3> adapter;
     bool adapterChecked = false;
@@ -159,20 +179,21 @@ uint64_t SceneImageBytes(device* dev, uint32_t width, uint32_t height, format pi
 }
 
 SceneImageAvailability ImageAvailability(const SceneInputStorage& image, command_list* cmd,
-                                         uint32_t width, uint32_t height, format pixelFormat, bool split) {
-    const bool compatible = image.width == width && image.height == height && image.pixelFormat == pixelFormat &&
+                                         uint32_t width, uint32_t height, format pixelFormat, bool split,
+                                         const SceneDestination& destination) {
+    const bool compatible = image.lifetime.Matches(destination) && image.width == width && image.height == height && image.pixelFormat == pixelFormat &&
                             (image.alpha != 0) == split;
     return ClassifySceneImage(compatible, image.lifetime.reusable, image.lifetime.owner != nullptr,
                               image.lifetime.recording == cmd);
 }
 
 void RecordPoolPressure(SceneInputPool& pool, command_list* cmd, uint32_t width, uint32_t height,
-                        format pixelFormat, bool split, const char* reason, uint64_t requested,
+                        format pixelFormat, bool split, const SceneDestination& destination, const char* reason, uint64_t requested,
                         uint64_t limit, const SceneMemoryBudget& memory) {
     ++pool.pressureSkips;
     size_t available = 0, active = 0, incompatible = 0, unsafe = 0;
     for (const auto& image : pool.images) {
-        switch (ImageAvailability(*image, cmd, width, height, pixelFormat, split)) {
+        switch (ImageAvailability(*image, cmd, width, height, pixelFormat, split, destination)) {
         case SceneImageAvailability::available: ++available; break;
         case SceneImageAvailability::active: ++active; break;
         case SceneImageAvailability::incompatible: ++incompatible; break;
@@ -317,6 +338,7 @@ std::shared_ptr<SceneInputLease> PrepareSceneInput(command_list* cmd, uint32_t s
     }
     const format targetFormat = split ? format::r32g32b32a32_float : viewDesc.format;
     std::optional<PixelBinding> alphaBinding;
+    SceneDestination destination;
     if (split) {
         const auto colorBinding = FindPixelBinding(tracking, layout, paramCount, 0);
         alphaBinding = FindPixelBinding(tracking, layout, paramCount, 1);
@@ -340,6 +362,14 @@ std::shared_ptr<SceneInputLease> PrepareSceneInput(command_list* cmd, uint32_t s
             uiDesc.texture.width != desc.texture.width || uiDesc.texture.height != desc.texture.height) {
             status = "Warframe split: expected matching scene, UI and full HDR10 viewport";
             return {};
+        }
+        if (recording.warframeTarget) {
+            destination = data.warframeBuffers.Match(recording.warframeTarget,
+                dev->get_resource_from_view(state.render_targets[0]).handle);
+            if (!destination) {
+                status = "Warframe split: bound back buffer changed before draw";
+                return {};
+            }
         }
     }
     constexpr auto privateUsage = resource_usage::render_target | resource_usage::shader_resource;
@@ -442,11 +472,15 @@ std::shared_ptr<SceneInputLease> PrepareSceneInput(command_list* cmd, uint32_t s
         return {};
     }
     std::shared_ptr<SceneInputStorage> image;
-    // Prefer an image this recording already owns, even when an earlier pool
-    // entry has become idle. Sequential draws do not need a second image pair.
+    // Every use of a destination-owned pair is inline in a direct command
+    // list writing that exact back buffer. Same-queue batches have explicit
+    // image barriers. Across queues the game's required fence between writes
+    // also orders the entire containing lists. Never loan this pair to another
+    // destination, another generation or an unverified recording.
+    if (split && !destination) ++pool.splitFallbacks;
     for (auto& candidate : pool.images) {
         if (ImageAvailability(*candidate, cmd, desc.texture.width, desc.texture.height, targetFormat,
-                              static_cast<bool>(split)) == SceneImageAvailability::available) {
+                              static_cast<bool>(split), destination) == SceneImageAvailability::available) {
             if (!image || candidate->lifetime.recording == cmd)
                 image = candidate;
             if (candidate->lifetime.recording == cmd)
@@ -457,7 +491,7 @@ std::shared_ptr<SceneInputLease> PrepareSceneInput(command_list* cmd, uint32_t s
         uint64_t bytes = 0;
         for (const auto& candidate : pool.images)
             if (ImageAvailability(*candidate, cmd, desc.texture.width, desc.texture.height, targetFormat,
-                                  static_cast<bool>(split)) != SceneImageAvailability::incompatible) {
+                                  static_cast<bool>(split), destination) != SceneImageAvailability::incompatible) {
                 bytes = candidate->bytes;
                 break;
             }
@@ -481,12 +515,13 @@ std::shared_ptr<SceneInputLease> PrepareSceneInput(command_list* cmd, uint32_t s
         }
         if (const auto* reason = SceneAllocationRejection(static_cast<bool>(split), pool.images.size(), pool.bytes, bytes, budget, memory)) {
             RecordPoolPressure(pool, cmd, desc.texture.width, desc.texture.height, targetFormat,
-                               static_cast<bool>(split), reason, bytes, budget, memory);
+                               static_cast<bool>(split), destination, reason, bytes, budget, memory);
             status = reason;
             return {};
         }
         image = std::make_shared<SceneInputStorage>();
         image->dev = dev;
+        image->lifetime.destination = destination;
         image->width = desc.texture.width;
         image->height = desc.texture.height;
         image->pixelFormat = targetFormat;
@@ -523,6 +558,7 @@ std::shared_ptr<SceneInputLease> PrepareSceneInput(command_list* cmd, uint32_t s
         pool.images.push_back(image);
     } else {
         ++pool.imageReuses;
+        if (destination) ++pool.destinationReuses;
         if (!SceneTicketsComplete(image->lifetime.dependencies))
             ++pool.gpuHandoffs;
     }
@@ -553,6 +589,8 @@ std::shared_ptr<SceneInputLease> PrepareSceneInput(command_list* cmd, uint32_t s
             return {};
         commonHeap = heap;
     }
+    // The lease always pins the pair and its immutable tables until reset
+    // and GPU completion, even when the draw is abandoned after preparation.
     image->lifetime.Acquire(lease.get(), cmd);
     pool.entries.push_back({ lease, false, false, {}, {} });
     lease->split = split;
@@ -708,10 +746,7 @@ void RetireSceneInputs(command_list* cmd) {
                 entry.reusable = reusable;
                 entry.tickets = lease->dependencies;
                 MergeSceneTickets(entry.tickets, tickets);
-                auto& image = *lease->storage;
-                if (image.lifetime.owner == lease.get()) {
-                    image.lifetime.Retire(lease.get(), reusable, tickets);
-                }
+                lease->storage->lifetime.Retire(lease.get(), reusable, tickets);
             }
     recording.sceneInputLeases.clear();
     recording.sceneInputPending.reset();
@@ -772,17 +807,20 @@ std::string SceneInputPoolDiagnostics(device* dev) {
     if (!pool)
         return "Scene-input pool: not allocated\n";
     std::lock_guard lock(pool->mutex);
-    size_t active = 0, retained = 0;
+    size_t destinations = 0, retained = 0;
     for (const auto& image : pool->images)
-        active += image->lifetime.owner != nullptr;
+        destinations += image->lifetime.destination != nullptr;
     for (const auto& entry : pool->entries)
         retained += entry.retired;
     return "Scene-input pool: " + std::to_string(pool->images.size()) + " image pairs | " +
-           std::to_string(pool->bytes / (1024 * 1024)) + " MiB | active recordings " + std::to_string(active) +
+           std::to_string(pool->bytes / (1024 * 1024)) + " MiB | active leases " + std::to_string(pool->entries.size() - retained) +
            " | retained descriptor sets " + std::to_string(pool->entries.size()) + " | retired sets " +
            std::to_string(retained) + "\nImage reuses: " + std::to_string(pool->imageReuses) +
            " | GPU handoffs: " + std::to_string(pool->gpuHandoffs) +
-           " | pool pressure skips: " + std::to_string(pool->pressureSkips) + "\n" + pool->lastPressure;
+           " | pool pressure skips: " + std::to_string(pool->pressureSkips) +
+           "\nWarframe back-buffer pairs: " + std::to_string(destinations) +
+           " | back-buffer reuses: " + std::to_string(pool->destinationReuses) +
+           " | unverified target fallbacks: " + std::to_string(pool->splitFallbacks) + "\n" + pool->lastPressure;
 }
 
 void DisposeSceneInputs(device* dev) {

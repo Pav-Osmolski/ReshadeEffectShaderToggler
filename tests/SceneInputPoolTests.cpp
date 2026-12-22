@@ -6,8 +6,47 @@
 
 using namespace Rendering;
 static void Check(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
+static void TestBackBufferLifetime() {
+    SceneBackBuffers buffers;
+    int chainA{}, chainB{};
+    buffers.Replace(&chainA, {10, 11, 12});
+    buffers.Replace(&chainB, {13});
+    std::array<SceneImageLifetime, 3> images;
+    std::array<int, 32> recordings{};
+    for (size_t i = 0; i < recordings.size(); ++i) {
+        const auto index = i % images.size();
+        const auto handle = 10 + index;
+        auto token = buffers.Match(buffers.Find(handle), handle);
+        Check(token != nullptr, "Back buffer not recognised");
+        auto& image = images[index];
+        if (i < images.size()) image.destination = token;
+        Check(image.Matches(token) && image.CanAcquire(&recordings[i]), "Matching recording refused");
+        image.Acquire(&recordings[i], &recordings[i]);
+        Check(!image.Matches({}) && !image.Matches(buffers.Find(13)), "Unverified target shared storage");
+        Check(!image.Matches(buffers.Find(10 + ((index + 1) % 3))), "Different swap index shared storage");
+    }
+    auto bound = buffers.Find(10);
+    Check(!buffers.Match(bound, 11) && !buffers.Match({}, 10), "Changed or absent RTV accepted");
+    buffers.Replace(&chainA, {});
+    Check(!buffers.Find(10) && buffers.Find(13), "Swap-chain removal leaked across devices or chains");
+    buffers.Replace(&chainA, {10, 11, 12});
+    Check(!buffers.Match(bound, 10) && !images[0].Matches(buffers.Find(10)), "Resize reused stale handle");
+    buffers.Replace(&chainB, {10});
+    Check(!buffers.Find(10), "Ambiguous identity accepted");
+    images[0].Retire(&recordings[0], false, {});
+    images[0].Retire(&recordings[3], true, {});
+    Check(!images[0].CanAcquire(&recordings[6]), "Failed retirement quarantine lost");
+    SceneImageLifetime fallback;
+    fallback.Acquire(&chainA, &chainA);
+    Check(!fallback.CanAcquire(&chainB) && !fallback.Matches(bound), "Exclusive fallback was shared");
+    fallback.Retire(&chainA, true, {});
+    Check(fallback.CanAcquire(&chainB), "Exclusive retirement failed");
+    std::puts("Back-buffer policy passed: 32 recordings, three pairs, changed RTV, resize, ambiguous handles, quarantine and fallback.");
+}
+
 int main() {
     try {
+        TestBackBufferLifetime();
         const uint64_t pair = 3818ull * 1600 * 20; // Reported resolution's texel payload; production queries native heap sizes.
         const SceneMemoryBudget roomy{8ull * 1024 * SceneMiB, 3ull * 1024 * SceneMiB, true};
         const auto limit = ScenePoolByteLimit(true, pair, roomy);

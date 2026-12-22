@@ -1,5 +1,6 @@
 #pragma once
 
+#include "SceneBackBuffers.h"
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -7,6 +8,12 @@
 #include <vector>
 
 namespace Rendering {
+inline bool EligibleSceneBackBuffer(const D3D12_RESOURCE_DESC& d) {
+    return d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.DepthOrArraySize == 1 &&
+           d.SampleDesc.Count == 1 && d.MipLevels == 1 && d.Format == DXGI_FORMAT_R10G10B10A2_UNORM &&
+           d.Flags == D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+}
+
 struct SceneFence {
     Microsoft::WRL::ComPtr<ID3D12Fence> fence;
     uint64_t value = 0;
@@ -60,6 +67,26 @@ struct SceneInputOwnership {
         MergeSceneTickets(dependencies, tickets);
         reusable = reusable && canReuse;
         owner = recording = nullptr;
+    }
+};
+
+// A destination-bound image is pinned by every recording through its own
+// descriptor lease. It never changes destinations, even when idle. Exclusive
+// scratch retains the original fenced handoff policy for all other draws.
+struct SceneImageLifetime : SceneInputOwnership {
+    SceneDestination destination;
+
+    bool Matches(const SceneDestination& requested) const {
+        return destination == requested;
+    }
+    void Acquire(const void* lease, const void* command) {
+        if (!destination) SceneInputOwnership::Acquire(lease, command);
+    }
+    void Retire(const void* lease, bool canReuse, const std::vector<SceneTicket>& tickets) {
+        if (destination)
+            reusable = reusable && canReuse;
+        else
+            SceneInputOwnership::Retire(lease, canReuse, tickets);
     }
 };
 

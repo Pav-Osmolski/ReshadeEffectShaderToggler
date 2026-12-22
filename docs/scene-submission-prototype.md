@@ -42,7 +42,7 @@ Closed-recording lifetime does not inherently require a separate physical scratc
 
 ## Next boundary
 
-Establish a submission integration contract that can identify or safely bind the queue before recording shared scratch, observe whole batches, and preserve the game's queue dependencies. Validate real ReShade techniques and descriptor restoration on that path. Keep the existing runtime image pool untouched until that contract is implemented and tested. No new user capture is required for these local design questions.
+Establish a submission integration contract that can identify or safely bind the queue before recording shared scratch, observe whole batches, and preserve the game's queue dependencies. Validate real ReShade techniques and descriptor restoration on that path. The queue-affine bridge remains isolated. Modern separately tests [reuse for a verified destination](scene-input-lifetime-investigation.md#warframe-back-buffer-reuse), which does not require replacing submitted lists. No new user capture is required for these local design questions.
 
 ## Captured compositor replay follow-up
 

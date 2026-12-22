@@ -25,6 +25,7 @@ struct SceneInputLease {
     ~SceneInputLease() { Dispose(); }
 };
 class SceneInputPool;
+void TrackSceneBackBuffers(reshade::api::swapchain*, bool initialize);
 void RefreshSceneInputDescriptors(reshade::api::command_list*);
 
 // These functions operate only on D3D12. They do not transition or write the

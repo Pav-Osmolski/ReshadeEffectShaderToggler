@@ -557,6 +557,43 @@ int wmain(int argc, wchar_t **argv) {
         verify(); Check(bridge.Collect(), "Collect captured replay flight");
         std::rotate(batch.begin(), batch.begin() + 7, batch.end());
       }
+      // Separate host model after the queue-affine flights have drained.
+      // Both batches write the SAME output. Only the host's fence for that
+      // output orders them, with no REST submission callback or queue variant.
+      ComPtr<ID3D12CommandQueue> second;
+      D3D12_COMMAND_QUEUE_DESC direct{};
+      Check(gpu.device->CreateCommandQueue(&direct, IID_PPV_ARGS(&second)), "Create second direct queue");
+      ComPtr<ID3D12Fence> handoff;
+      Check(gpu.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&handoff)), "Create destination fence");
+      std::array<ID3D12CommandList*, 32> native{};
+      for (size_t i = 0; i < native.size(); ++i) native[i] = batch[i]->commands.Get();
+      for (unsigned round = 0; round < 2; ++round) {
+        // Prevent a missed execution from passing with an earlier readback.
+        for (size_t i = 0; i < native.size(); ++i) {
+          const auto& readback = gpu.Readbacks()[firstReadback + i];
+          void* p = nullptr;
+          D3D12_RANGE empty{};
+          Check(readback.buffer->Map(0, &empty, &p), "Poison readback");
+          memset(p, 0xa5, static_cast<size_t>(readback.buffer->GetDesc().Width));
+          readback.buffer->Unmap(0, nullptr);
+        }
+        auto* first = round ? second.Get() : gpu.NativeQueue();
+        auto* last = round ? gpu.NativeQueue() : second.Get();
+        const UINT64 signal = round * 2 + 1;
+        first->ExecuteCommandLists(16, native.data());
+        Check(first->Signal(handoff.Get(), signal), "Signal destination handoff");
+        Check(last->Wait(handoff.Get(), signal), "Wait on destination handoff");
+        last->ExecuteCommandLists(16, native.data() + 16);
+        Check(last->Signal(handoff.Get(), signal + 1), "Signal destination completion");
+        HANDLE event = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+        if (!event) throw std::runtime_error("Create destination event failed");
+        const auto hr = handoff->SetEventOnCompletion(signal + 1, event);
+        const auto waited = SUCCEEDED(hr) ? WaitForSingleObject(event, 60000) : WAIT_FAILED;
+        CloseHandle(event); Check(hr, "Register destination completion");
+        if (waited != WAIT_OBJECT_0) throw std::runtime_error("Destination handoff timed out");
+        Check(gpu.device->GetDeviceRemovedReason(), "Device lost during destination handoff");
+        verify();
+      }
       ComPtr<ID3D12InfoQueue> messages; Check(gpu.device.As(&messages), "Require D3D12 debug messages");
       for (UINT64 i = 0; i < messages->GetNumStoredMessages(); ++i) {
         SIZE_T size = 0; Check(messages->GetMessage(i, nullptr, &size), "Read replay validation size");
@@ -565,10 +602,10 @@ int wmain(int argc, wchar_t **argv) {
         if (message->Severity <= D3D12_MESSAGE_SEVERITY_ERROR) throw std::runtime_error(message->pDescription);
       }
       std::ofstream report(outputFolder / "submission-replay.json");
-      report << "{\"recordings\":32,\"rounds\":3,\"shared_scene_sets\":1,\"width\":" << width
+      report << "{\"recordings\":32,\"rounds\":3,\"cross_queue_rounds\":2,\"shared_scene_sets\":1,\"width\":" << width
              << ",\"height\":" << height << ",\"bit_exact\":true,\"debug_errors\":0}\n";
       if (!report) throw std::runtime_error("Write captured replay result failed");
-      printf("PASS: captured runtime compositor, 32 live recordings, one shared scratch set, three reordered single-call batches, bit-exact identity/tint/alpha outputs, zero debug errors.\n");
+      printf("PASS: captured runtime compositor, 32 live recordings, one shared scratch set, three reordered single-call batches, two opposite queue handoffs, bit-exact identity/tint/alpha outputs, zero debug errors.\n");
     }
     return 0;
   } catch (const std::exception &error) {

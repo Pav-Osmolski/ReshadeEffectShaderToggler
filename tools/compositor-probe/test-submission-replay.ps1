@@ -28,5 +28,5 @@ foreach ($mode in @('taa','no-taa','fsr')) {
     $tint=(Get-FileHash -LiteralPath "$out/$mode/runtime-tint-overwrite-alpha.raw" -Algorithm SHA256).Hash
     $priorTint=(Get-FileHash -LiteralPath "$inputRoot/$mode/runtime-tint-overwrite-alpha.raw" -Algorithm SHA256).Hash
     if ($identity -ne $original -or $tint -ne $priorTint) { throw "$mode differs from saved capture or prior validated tint." }
-    Write-Output "${mode}: 32 live recordings / three reordered submissions, bit-exact saved reference checks passed."
+    Write-Output "${mode}: 32 live recordings / three reordered submissions / two queue handoffs, bit-exact saved reference checks passed."
 }

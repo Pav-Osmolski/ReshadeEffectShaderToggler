@@ -2,6 +2,7 @@
 
 #include "CDataFile.h"
 #include "ProducerTrace.h"
+#include "SceneBackBuffers.h"
 #include "ControllerInput.h"
 #include "VulkanBoundaryTrace.h"
 #include "EffectData.h"
@@ -72,6 +73,7 @@ struct __declspec(uuid("222F7169-3C09-40DB-9BC9-EC53842CE537")) CommandListDataC
     ShaderToggler::ToggleGroup* sceneInputGroup = nullptr; // Only until the immediate replacement draw.
     bool sceneInputPatched = false;
     bool sceneInputAllowed = false;
+    Rendering::SceneDestination warframeTarget;
     bool warframeSplitDraw = false;
     uint32_t warframeFirstVertex = 0;
     uint32_t warframeFirstInstance = 0;
@@ -83,6 +85,7 @@ struct __declspec(uuid("222F7169-3C09-40DB-9BC9-EC53842CE537")) CommandListDataC
     void Reset() {
         sceneInputTainted = false;
         sceneInputAllowed = false;
+        warframeTarget.reset();
         warframeSplitDraw = false;
         sceneInputGroup = nullptr;
         producerTrace.Reset();
@@ -209,6 +212,7 @@ struct __declspec(novtable) BindingManagerData final {
 };
 
 struct __declspec(uuid("C63E95B1-4E2F-46D6-A276-E8B4612C069A")) DeviceDataContainer {
+    Rendering::SceneBackBuffers warframeBuffers;
     std::shared_ptr<Rendering::SceneInputPool> sceneInputPool;
     std::atomic_bool sceneInputAttempted{false};
     std::mutex scenePipelineMutex;

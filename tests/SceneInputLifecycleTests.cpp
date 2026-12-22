@@ -14,6 +14,43 @@ using Microsoft::WRL::ComPtr;
 static void Check(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
 static void Hr(HRESULT result) { Check(SUCCEEDED(result), "Native lifecycle operation failed"); }
 
+static void CheckSwapChain(IDXGIFactory4* factory, ID3D12CommandQueue* queue) {
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = 64;
+    desc.Height = 32;
+    desc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 3;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    ComPtr<IDXGISwapChain1> chain;
+    Hr(factory->CreateSwapChainForComposition(queue, &desc, nullptr, &chain));
+    SceneBackBuffers buffers;
+    auto registerBuffers = [&] {
+        std::vector<uint64_t> handles;
+        for (UINT i = 0; i < desc.BufferCount; ++i) {
+            ComPtr<ID3D12Resource> resource;
+            Hr(chain->GetBuffer(i, IID_PPV_ARGS(&resource)));
+            auto d = resource->GetDesc();
+            Check(EligibleSceneBackBuffer(d), "DXGI HDR10 back buffer failed eligibility");
+            d.Flags |= D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+            Check(!EligibleSceneBackBuffer(d), "Simultaneous access accepted");
+            handles.push_back(reinterpret_cast<uint64_t>(resource.Get()));
+        }
+        buffers.Replace(chain.Get(), handles);
+        return handles;
+    };
+    const auto before = registerBuffers();
+    const auto old = buffers.Find(before[0]);
+    Check(old && !buffers.Match(old, before[1]), "DXGI buffers aliased");
+    buffers.Replace(chain.Get(), {});
+    Hr(chain->ResizeBuffers(3, 96, 48, desc.Format, 0));
+    const auto after = registerBuffers();
+    Check(!buffers.Match(old, before[0]) && buffers.Find(after[0]), "Stale DXGI generation after resize");
+    std::puts("DXGI three-buffer HDR10 registration, simultaneous-access exclusion and native resize passed.");
+}
+
 int main() {
     try {
         ComPtr<ID3D12Debug> debug;
@@ -27,6 +64,7 @@ int main() {
         D3D12_COMMAND_QUEUE_DESC desc{};
         ComPtr<ID3D12CommandQueue> queue;
         Hr(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue)));
+        CheckSwapChain(factory.Get(), queue.Get());
         auto done = std::make_shared<SceneFence>();
         Hr(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&done->fence)));
         auto idle = [&] {
