@@ -5,6 +5,7 @@ $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Compon
 Import-Module "$vsPath\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
 foreach ($arch in @('x64', 'x86')) {
     Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=$arch -host_arch=x64"
+    if ($env:VSCMD_ARG_TGT_ARCH -ne $arch) { throw "Failed to select the $arch compiler." }
     $out = "tests/out/maintenance-$arch"
     New-Item -ItemType Directory -Force $out | Out-Null
     cl /nologo /EHsc /std:c++20 /W4 /WX /DNOMINMAX /DWIN32_LEAN_AND_MEAN /Isrc /Itests /Ideps/reshade/include tests/D3D9ResetTests.cpp src/GlobalResourceView.cpp /Fo"$out/" /Fe"$out/d3d9-reset.exe"

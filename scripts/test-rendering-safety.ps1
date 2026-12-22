@@ -1,4 +1,10 @@
 $ErrorActionPreference = 'Stop'
+# Keep each toolchain setup isolated. Repeatedly appending VS paths in one
+# shell can silently leave the x86 tests running with the x64 compiler.
+foreach ($suite in @('test-maintenance', 'test-scene-submission-prototype')) {
+    & pwsh -NoProfile -File "$PSScriptRoot/$suite.ps1"
+    if ($LASTEXITCODE -ne 0) { throw "$suite failed." }
+}
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 Import-Module "$vsPath\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
@@ -22,6 +28,3 @@ if ($compilerVersion.Major -eq 14 -and $compilerVersion.Minor -lt 30) {
   if ($LASTEXITCODE -ne 0) { throw 'Tracking registration integration test failed.' }
   Write-Output 'Production tracking registration integration test passed.'
 }
-& ./scripts/test-maintenance.ps1
-
-& ./scripts/test-scene-submission-prototype.ps1

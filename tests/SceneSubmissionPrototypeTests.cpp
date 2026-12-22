@@ -61,8 +61,8 @@ int main(){try{
     D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};pd.pRootSignature=root.Get();pd.CS={code->GetBufferPointer(),code->GetBufferSize()};
     ComPtr<ID3D12PipelineState> pipeline;Hr(device->CreateComputePipelineState(&pd,IID_PPV_ARGS(&pipeline)));
     struct Item{std::shared_ptr<Recording> recording;ComPtr<ID3D12Resource> readback;size_t index;};
-    auto record=[&](size_t index){
-        Item item{std::make_shared<Recording>(),{},index};auto& r=*item.recording;
+    auto recordOn=[&](size_t index,QueueAffineBridge& owner,const ComPtr<ID3D12Resource>& image){
+        Item item{owner.NewRecording(),{},index};auto& r=*item.recording;
         auto input=buffer(D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
         item.readback=buffer(D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
         void* data=nullptr;D3D12_RANGE empty{};Hr(input->Map(0,&empty,&data));
@@ -73,20 +73,21 @@ int main(){try{
         D3D12_SHADER_RESOURCE_VIEW_DESC srv{};srv.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         srv.Buffer.NumElements=1;srv.Buffer.StructureByteStride=16;device->CreateShaderResourceView(input.Get(),&srv,cpu);
         D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};uav.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;uav.Format=td.Format;
-        cpu.ptr+=stride;device->CreateUnorderedAccessView(scratch.Get(),nullptr,&uav,cpu);
-        r.resources={input,item.readback,scratch};r.descriptors={heap};r.root=root;r.pipeline=pipeline;
+        cpu.ptr+=stride;device->CreateUnorderedAccessView(image.Get(),nullptr,&uav,cpu);
+        r.resources={input,item.readback,image};r.descriptors={heap};r.root=root;r.pipeline=pipeline;
         Hr(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&r.allocator)));
         Hr(device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,r.allocator.Get(),pipeline.Get(),IID_PPV_ARGS(&r.commands)));
         ID3D12DescriptorHeap* heaps[]{heap.Get()};r.commands->SetDescriptorHeaps(1,heaps);r.commands->SetComputeRootSignature(root.Get());
         r.commands->SetComputeRootDescriptorTable(0,heap->GetGPUDescriptorHandleForHeapStart());r.commands->Dispatch(1,1,1);
         D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        b.Transition={scratch.Get(),0,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE};r.commands->ResourceBarrier(1,&b);
-        D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=scratch.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        b.Transition={image.Get(),0,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE};r.commands->ResourceBarrier(1,&b);
+        D3D12_TEXTURE_COPY_LOCATION src{};src.pResource=image.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         D3D12_TEXTURE_COPY_LOCATION dst{};dst.pResource=item.readback.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
         dst.PlacedFootprint.Footprint={td.Format,1,1,1,256};r.commands->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
         std::swap(b.Transition.StateBefore,b.Transition.StateAfter);r.commands->ResourceBarrier(1,&b);
         Hr(r.commands->Close());return item;
     };
+    auto record=[&](size_t index){return recordOn(index,bridge,scratch);};
     auto verify=[&](const Item& item){void* p=nullptr;Hr(item.readback->Map(0,nullptr,&p));const auto* bits=static_cast<const uint16_t*>(p);
         const float expected=static_cast<float>(item.index%32)+.5f;uint32_t raw=0;memcpy(&raw,&expected,sizeof(raw));
         const uint16_t red=static_cast<uint16_t>((((raw>>23)-112)<<10)|((raw>>13)&1023));
@@ -131,15 +132,55 @@ int main(){try{
     auto abandoned=record(200);std::weak_ptr<Recording> unsubmitted=abandoned.recording;abandoned.recording.reset();
     Check(unsubmitted.expired()&&bridge.Pending()==0,"Abandoned recording leaked or submitted");
     std::puts("PASS: concurrent CPU batches, pending-version reset/retention, completed retirement and abandoned recording.");
+    // Two independent queue-local variants per logical operation. Choose the
+    // variant only once the destination queue is known. Neither queue waits on
+    // the other, even if a game-owned dependency stalls the first one.
+    ComPtr<ID3D12Fence> secondDone, blocked;
+    Hr(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&secondDone)));
+    Hr(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&blocked)));
+    ComPtr<ID3D12Resource> secondScratch;
+    Hr(device->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&td,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                       nullptr,IID_PPV_ARGS(&secondScratch)));
+    QueueAffineBridge second(other.Get(),secondDone.Get());
+    std::array<std::vector<Item>,2> variants;
+    for(size_t i=0;i<32;++i){
+        variants[0].push_back(record(i));
+        variants[1].push_back(recordOn(i,second,secondScratch));
+    }
+    Check(FAILED(second.Submit(other.Get(),{variants[1][0].recording,variants[0][1].recording},rejected)) &&
+          !rejected && !second.Pending(),"Wrong-lane list accepted after valid prefix");
+    for(unsigned round=0;round<4;++round){
+        std::array<std::vector<std::shared_ptr<Recording>>,2> work;
+        for(size_t i=0;i<32;++i){
+            const size_t logical=(31-i+round*6)%32;
+            const size_t lane=(logical+round)%2;
+            work[lane].push_back(variants[lane][logical].recording);
+        }
+        const UINT64 step=round+1;
+        Hr(queue->Wait(blocked.Get(),step));
+        std::thread left([&]{if(FAILED(bridge.Submit(queue.Get(),work[0],tickets[0])))success=false;});
+        std::thread right([&]{if(FAILED(second.Submit(other.Get(),work[1],tickets[1])))success=false;});
+        left.join();right.join();
+        Check(success,"Independent queue submission failed");
+        WaitFence(secondDone.Get(),tickets[1]);
+        Check(done->GetCompletedValue()<tickets[0],"Blocked queue reported early completion");
+        Hr(second.Collect());Hr(bridge.Collect());
+        Check(!second.Pending() && bridge.Pending()==1,"Queue-local completion crossed lanes");
+        Hr(blocked->Signal(step));wait(tickets[0]);Hr(bridge.Collect());
+        for(size_t i=0;i<32;++i)verify(variants[(i+round)%2][i]);
+    }
+    std::puts("PASS: 32 logical operations, two independent queue-local images, concurrent single-call batches, swapped lanes and blocked-queue progress.");
     // Fault injection AFTER real native execution: a failed completion signal
     // poisons the bridge and quarantines every flight. No fabricated ticket.
     ComPtr<ID3D12Fence> failedFence,drain;
     Hr(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&failedFence)));
     Hr(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&drain)));
-    auto failed=record(301);std::weak_ptr<Recording> quarantined=failed.recording;
+    std::weak_ptr<Recording> quarantined;
     {
         QueueAffineBridge failing(other.Get(),failedFence.Get(),
             [](ID3D12CommandQueue*,ID3D12Fence*,uint64_t)->HRESULT{return E_FAIL;});
+        auto failed=recordOn(301,failing,secondScratch);
+        quarantined=failed.recording;
         Hr(other->Wait(gate.Get(),3));uint64_t noTicket=7;
         Check(FAILED(failing.Submit(other.Get(),{failed.recording},noTicket))&&noTicket==0,"Signal failure fabricated completion");
         failed.recording.reset();Check(!quarantined.expired(),"Signal failure released in-flight refs");
