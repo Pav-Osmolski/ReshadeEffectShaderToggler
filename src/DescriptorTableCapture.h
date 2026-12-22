@@ -6,6 +6,19 @@
 #include <utility>
 
 namespace Rendering {
+// D3D12 texture bindings must address the requested SRV exactly. A missing
+// motion texture must never resolve to the last table entry, a CBV or a UAV.
+template<class State>
+auto ExactTextureBinding(const State& state, uint32_t stage, uint32_t slot, uint32_t binding)
+    -> decltype(state.get_descriptor_at(stage, slot, binding)) {
+    if (stage > 2 || slot >= state.get_root_table_size_at(stage) ||
+        binding >= state.get_root_table_entry_size_at(stage, slot))
+        return nullptr;
+    const auto* input = state.get_descriptor_at(stage, slot, binding);
+    return input && input->type == reshade::api::descriptor_type::shader_resource_view && input->view != 0
+        ? input : nullptr;
+}
+
 struct DescriptorTableCoverage {
     bool supported = false;
     bool flagged = false;

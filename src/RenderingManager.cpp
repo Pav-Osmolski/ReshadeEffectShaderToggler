@@ -1,4 +1,5 @@
 #include "RenderingManager.h"
+#include "DescriptorTableCapture.h"
 #include "PipelinePrivateData.h"
 #include "RenderingSafety.h"
 
@@ -309,6 +310,21 @@ const ResourceViewData RenderingManager::GetCurrentResourceView(command_list* cm
 
     // Only return SRVs in case of bindings
     if (action & MATCH_BINDING && group->getExtractResourceViews()) {
+        if (deviceApi == device_api::d3d12) {
+            if (!state_tracking::descriptor_tracking_enabled())
+                return active_data;
+            const uint32_t stage = group->getSRVShaderStage();
+            const auto* input = ExactTextureBinding(state, stage, group->getBindingSRVSlotIndex(),
+                                                    group->getBindingSRVDescriptorIndex());
+            if (!input)
+                return active_data;
+            const auto texture = device->get_resource_from_view(input->view);
+            const auto view = device->get_resource_view_desc(input->view);
+            if (texture == 0 || view.type != resource_view_type::texture_2d || view.format == format::unknown)
+                return active_data;
+            return {texture, view.format};
+        }
+
         uint32_t stageIndex = std::min(static_cast<uint32_t>(2), group->getSRVShaderStage());
 
         int32_t slot_size = static_cast<int32_t>(state.get_root_table_size_at(stageIndex));

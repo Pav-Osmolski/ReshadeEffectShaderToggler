@@ -698,7 +698,7 @@ static void displaySettings(effect_runtime* runtime) {
 }
 
 static void Init() {
-    reshade::log::message(reshade::log::level::info, "HDR diagnostics 6 (pre-release): read-only texture-input metadata; not a confirmed HDR fix.");
+    reshade::log::message(reshade::log::level::info, "Experimental HDR diagnostics (#22): read-only texture-input metadata; not a confirmed HDR fix.");
     g_addonUIData.InitializeVulkanSceneTransfers();
     resourceManager.SetVulkanSceneTransfers(g_addonUIData.GetActiveVulkanSceneTransfers());
     resourceManager.SetResourceShim(g_addonUIData.GetResourceShim());
