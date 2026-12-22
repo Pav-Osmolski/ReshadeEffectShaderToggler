@@ -14,6 +14,8 @@ These are historical release records. Use the [current guides](../README.md) for
 
 ## Legacy / ReShade 5.x
 
+- [v1.6.12.580](v1.6.12.580.md)
+- [v1.6.11.580](v1.6.11.580.md)
 - [v1.6.10.580](v1.6.10.580.md)
 - [v1.6.9.580](v1.6.9.580.md)
 - [v1.6.8.580](v1.6.8.580.md)
