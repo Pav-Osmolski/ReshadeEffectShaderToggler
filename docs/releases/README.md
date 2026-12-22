@@ -4,6 +4,8 @@ These are historical release records. Use the [current guides](../README.md) for
 
 ## Modern / ReShade 6.8+
 
+- [v1.7.8.680](v1.7.8.680.md)
+- [v1.7.7.680](v1.7.7.680.md)
 - [v1.7.6.680](v1.7.6.680.md)
 - [v1.7.5.680](v1.7.5.680.md)
 - [v1.7.4.680](v1.7.4.680.md)

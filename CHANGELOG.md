@@ -6,6 +6,20 @@
 - Adapt D3D9 surface-target and pre-Reset cleanup fixes from BadassBaboon/CrazyDaifu, release views before textures, and scope typed view caches by device.
 - Retain removed group objects while command-list queues may reference them; skip retired work. Evaluate PS/VS/CS effect queues independently.
 - Document setup, explicit backend limits, fork decisions and required game testing in the [experimental guide](docs/experimental-backend-support.md). These changes are not a stable compatibility claim.
+
+## v1.7.8.680 — 2026-12-06
+
+- Fix the shutdown crash reported in FINAL FANTASY XIV under Wine and DXVK by guarding late pipeline-destruction callbacks.
+- Synchronize pipeline invalidation with command-list and device tracking cleanup.
+- See [release notes](docs/releases/v1.7.8.680.md) for validation and upgrade instructions.
+
+## v1.7.7.680 — 2026-11-20
+
+- Add controller button and D-pad bindings for toggle groups alongside keyboard shortcuts.
+- Save bindings per Windows device and keep them local to the game's configuration.
+- Add Google Search Console verification for the documentation site.
+- See the [release notes](docs/releases/v1.7.7.680.md) for setup and tested coverage.
+
 ## v1.7.6.680 — 2026-11-17
 
 - Add a saved per-game Vulkan scene-transfer option, startup/pending status and diagnostic launcher override detection.
