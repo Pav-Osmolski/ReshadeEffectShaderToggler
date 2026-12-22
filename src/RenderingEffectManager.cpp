@@ -113,30 +113,29 @@ bool RenderingEffectManager::_RenderEffects(command_list* cmd_list,
             auto lease = PrepareSceneInput(cmd_list, group->getRenderSRVSlotIndex(), group->getRenderSRVDescriptorIndex(), source, status);
             group->setDebugAutoStatus(status);
             if (!lease) { suppressFallback(); continue; }
-            if (lease->shaderReadable)
-                cmd_list->barrier(lease->texture, resource_usage::shader_resource, resource_usage::render_target);
-            lease->shaderReadable = false;
-            if (lease->split) {
-                if (!shaderManager.PrepareSceneInputCopy(cmd_list->get_device(), lease->format)) {
-                    group->setDebugAutoStatus("Warframe split: descriptor heap restoration unavailable");
-                    suppressFallback();
-                    continue;
-                }
-                RecordWarframeSplitScene(cmd_list, *lease);
-            } else if (!shaderManager.CopySceneInput(cmd_list, source, lease->views->rtv, lease->width, lease->height)) {
-                group->setDebugAutoStatus("Scene input: copy shader unavailable"); suppressFallback(); continue;
-            }
-            effect_queue copiedQueue;
-            unordered_set<EffectData*> copiedNames;
-            for (auto* effect : effectList) {
-                copiedQueue.emplace(effect, ResourceRenderData{group, CALL_DRAW, lease->texture, lease->format});
-                copiedNames.insert(effect);
-            }
             const uint64_t before = group->getSceneInputTechniqueEvents();
-            const bool copied = _RenderEffects(cmd_list, deviceData, runtimeData, copiedQueue, removalList,
-                                               copiedNames, false, nullptr, lease->views);
-            cmd_list->barrier(lease->texture, resource_usage::render_target, resource_usage::shader_resource);
-            lease->shaderReadable = true;
+            bool copied;
+            {
+                SceneImageWrite sceneWrite(*cmd_list, lease->texture);
+                if (lease->split) {
+                    if (!shaderManager.PrepareSceneInputCopy(cmd_list->get_device(), lease->format)) {
+                        group->setDebugAutoStatus("Warframe split: descriptor heap restoration unavailable");
+                        suppressFallback();
+                        continue;
+                    }
+                    RecordWarframeSplitScene(cmd_list, *lease);
+                } else if (!shaderManager.CopySceneInput(cmd_list, source, lease->views->rtv, lease->width, lease->height)) {
+                    group->setDebugAutoStatus("Scene input: copy shader unavailable"); suppressFallback(); continue;
+                }
+                effect_queue copiedQueue;
+                unordered_set<EffectData*> copiedNames;
+                for (auto* effect : effectList) {
+                    copiedQueue.emplace(effect, ResourceRenderData{group, CALL_DRAW, lease->texture, lease->format});
+                    copiedNames.insert(effect);
+                }
+                copied = _RenderEffects(cmd_list, deviceData, runtimeData, copiedQueue, removalList,
+                                        copiedNames, false, nullptr, lease->views);
+            }
             if (copied && (!lease->split || group->getSceneInputTechniqueEvents() - before == effectList.size())) {
                 cmdData.sceneInputPending = lease;
                 cmdData.sceneInputGroup = group;

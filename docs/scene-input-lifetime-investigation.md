@@ -69,3 +69,7 @@ No new reporter capture is needed to establish the present capacity problem. No 
 ## Restricted submission proof — 17 November 2026
 
 The [standalone bounded-scratch prototype](scene-submission-prototype.md) now passes 32 live recordings with one FP16 scratch image on one known queue. Whole-batch ordering, canonical states, concurrent CPU submissions on that queue and retained immutable versions are exercised. This does not pass the cross-queue or actual compositor acceptance criteria above and is not integrated into REST.
+
+## Implementation update, 6 December 2026
+
+Modern now brackets each private image write with unconditional shader-read to render-target and back transitions. Newly created scene and alpha textures start shader-readable. This removes both cached-state assumptions described above, including the abandoned-recording case. The ownership and memory limits remain unchanged. The [updated research harness](scene-submission-prototype.md) covers native batches and independent queues with pre-recorded variants. Live queue selection and arbitrary effect replay are still open.

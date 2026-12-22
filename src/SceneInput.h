@@ -1,6 +1,7 @@
 #pragma once
 #include "GlobalResourceView.h"
 #include "SceneInputSync.h"
+#include "SceneImageWrite.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -20,8 +21,6 @@ struct SceneInputLease {
     std::vector<reshade::api::descriptor_table> tables;
     uint32_t width = 0, height = 0;
     reshade::api::format format = reshade::api::format::unknown;
-    bool shaderReadable = false;
-    bool alphaReadable = false;
     void Dispose();
     ~SceneInputLease() { Dispose(); }
 };

@@ -51,7 +51,6 @@ struct SceneInputStorage {
     uint32_t width = 0, height = 0;
     format pixelFormat = format::unknown;
     uint64_t bytes = 0;
-    bool shaderReadable = false, alphaReadable = false;
     SceneInputOwnership lifetime;
 
     void Dispose() {
@@ -500,7 +499,7 @@ std::shared_ptr<SceneInputLease> PrepareSceneInput(command_list* cmd, uint32_t s
                              1,
                              memory_heap::default_,
                              resource_usage::render_target | resource_usage::shader_resource | resource_usage::copy_source);
-        if (!dev->create_resource(target, nullptr, resource_usage::render_target, &image->texture)) {
+        if (!dev->create_resource(target, nullptr, SceneImageIdle, &image->texture)) {
             status = "Scene input: private texture allocation failed";
             return {};
         }
@@ -510,7 +509,7 @@ std::shared_ptr<SceneInputLease> PrepareSceneInput(command_list* cmd, uint32_t s
         if (split) {
             target.texture.format = format::r32_float;
             target.usage = privateUsage;
-            if (!dev->create_resource(target, nullptr, resource_usage::render_target, &image->alpha)) {
+            if (!dev->create_resource(target, nullptr, SceneImageIdle, &image->alpha)) {
                 status = "Warframe split: private alpha allocation failed";
                 return {};
             }
@@ -538,15 +537,6 @@ std::shared_ptr<SceneInputLease> PrepareSceneInput(command_list* cmd, uint32_t s
     lease->height = image->height;
     lease->format = image->pixelFormat;
     lease->tables.resize(paramCount);
-    if (image->lifetime.owner) {
-        // Prior draw in the same recording. Its commands precede this draw.
-        const auto* previous = static_cast<const SceneInputLease*>(image->lifetime.owner);
-        lease->shaderReadable = previous->shaderReadable;
-        lease->alphaReadable = previous->alphaReadable;
-    } else {
-        lease->shaderReadable = image->shaderReadable;
-        lease->alphaReadable = image->alphaReadable;
-    }
     lease->dependencies = image->lifetime.dependencies;
     if (!AllocateSceneInputTables(*dev, sizes, lease->tables)) {
         status = "Scene input: REST-owned descriptor allocation failed";
@@ -610,8 +600,7 @@ std::shared_ptr<SceneInputLease> PrepareSceneInput(command_list* cmd, uint32_t s
 void RecordWarframeSplitScene(command_list* cmd, SceneInputLease& lease) {
     auto& recording = *cmd->get_private_data<CommandListDataContainer>();
     auto& state = *cmd->get_private_data<state_tracking>();
-    if (lease.alphaReadable)
-        cmd->barrier(lease.alpha, resource_usage::shader_resource, resource_usage::render_target);
+    SceneImageWrite alphaWrite(*cmd, lease.alpha);
     const resource_view targets[]{lease.views->rtv, lease.alphaViews->rtv};
     const float clear[4]{};
     for (auto target : targets)
@@ -621,8 +610,6 @@ void RecordWarframeSplitScene(command_list* cmd, SceneInputLease& lease) {
     cmd->draw(3, 1, recording.warframeFirstVertex, recording.warframeFirstInstance);
     cmd->bind_render_targets_and_depth_stencil(1, state.render_targets.data());
     cmd->bind_pipeline(pipeline_stage::all_graphics, state.current_pipeline[0]);
-    cmd->barrier(lease.alpha, resource_usage::render_target, resource_usage::shader_resource);
-    lease.alphaReadable = true;
 }
 
 void BindSceneInput(command_list* cmd) {
@@ -723,8 +710,6 @@ void RetireSceneInputs(command_list* cmd) {
                 MergeSceneTickets(entry.tickets, tickets);
                 auto& image = *lease->storage;
                 if (image.lifetime.owner == lease.get()) {
-                    image.shaderReadable = lease->shaderReadable;
-                    image.alphaReadable = lease->alphaReadable;
                     image.lifetime.Retire(lease.get(), reusable, tickets);
                 }
             }

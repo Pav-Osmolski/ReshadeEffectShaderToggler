@@ -186,6 +186,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="SceneInput.h" />
+    <ClInclude Include="SceneImageWrite.h" />
     <ClInclude Include="SceneInputSync.h" />
     <ClInclude Include="SceneInputPoolPolicy.h" />
     <ClInclude Include="WarframeCompositor.h" />

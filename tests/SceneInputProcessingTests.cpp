@@ -1,4 +1,5 @@
 #include "SceneInputAllocation.h"
+#include "SceneImageWrite.h"
 #include "SceneTechniqueObservation.h"
 #include <cstdio>
 #include <cstdlib>
@@ -32,7 +33,45 @@ struct Host {
     }
     void free_descriptor_table(descriptor_table table) { require(liveTables.erase(table.handle) == 1); ++freed; }
 };
+// Exercise the actual write guard, including the early exits in the copy path.
+struct BarrierRecorder {
+    struct Transition { resource image; resource_usage before, after; };
+    std::vector<Transition> commands;
+    void barrier(resource image, resource_usage before, resource_usage after) {
+        commands.push_back({image, before, after});
+    }
+};
+static void TestSceneWrites() {
+    auto record = [](bool split, bool fail) {
+        BarrierRecorder list;
+        auto render = [&] {
+            Rendering::SceneImageWrite scene(list, {1});
+            if (fail) return;
+            if (split) {
+                Rendering::SceneImageWrite alpha(list, {2});
+            }
+        };
+        render();
+        return list;
+    };
+    const auto first = record(true, false);
+    require(first.commands.size() == 4);
+    const auto abandoned = record(true, false);
+    require(abandoned.commands.size() == 4);
+    resource_usage states[] = {resource_usage::undefined, Rendering::SceneImageIdle, Rendering::SceneImageIdle};
+    for (const auto& list : {first, first, record(false, true), record(true, true), record(false, false), first}) {
+        for (const auto& t : list.commands) {
+            require(t.image.handle == 1 || t.image.handle == 2);
+            auto& state = states[t.image.handle];
+            require(state == t.before && t.before != t.after);
+            state = t.after;
+        }
+        require(states[1] == resource_usage::shader_resource && states[2] == resource_usage::shader_resource);
+    }
+    std::puts("Scene and alpha barriers passed first use, replay, abandonment and early exit.");
+}
 int main() {
+    TestSceneWrites();
     const std::vector<uint32_t> sizes{2,0,16,0,0,0};
     Host host;
     descriptor_table original = {0};
