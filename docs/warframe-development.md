@@ -16,16 +16,15 @@ The reporter's captured failure is `Scene input: active image capacity reached`.
 
 Do not increase the pool again or release recording-owned resources merely because a fence completed. Neither resolves safe resubmission. The [lifetime investigation](scene-input-lifetime-investigation.md) records the reproduction and replacement acceptance criteria.
 
-Next work is a bounded-scratch submission prototype with explicit ordering, canonical resource states, whole-batch/concurrent queue handling, and retained recording lifetime. It must pass legal reordering, resubmission, abandonment/reset, failure and actual compositor tests before another public preview. The current consolidation does not implement that redesign or claim to fix flicker.
+The December 2026 sync includes Modern v1.7.8.680 and Legacy v1.6.12.580, including controller bindings and shutdown tracking fixes. Modern creates its private scene and alpha images shader-readable and restores that state after every write, including failed attempts. No state now depends on whether a previous list ran. The eight-image limit remains in the live renderer.
+
+The [standalone tests](scene-submission-prototype.md) now cover intact batches and independent queues. The next step is to establish how the host can choose queue-specific work at submission while preserving game commands and dependencies. Keep the current ownership policy until this works with actual ReShade effects. See also the [motion texture investigation](advanced-bindings.md#warframe-motion-texture).
 
 No additional reporter capture is needed for the established capacity failure. Do not publish a new testing build solely for this branch synchronization.
 
 ## Validation
 
 Run `scripts/test-rendering-safety.ps1` (including scene-input SDK/native tests and maintained-backend regressions), the Python packaging/routing tests, workflow validation and complete x64/x86 CI builds on both feature branches. Use `workflow_dispatch` on each feature branch; do not tag or merge this experimental work into a stable branch.
-
-The first [restricted submission prototype](scene-submission-prototype.md) is implemented and locally verified. Its single-queue result narrows the remaining integration work; it does not resolve the full release blockers.
-
 
 ## Sharing a future reporter candidate
 

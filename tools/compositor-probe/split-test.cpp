@@ -394,9 +394,9 @@ int wmain(int argc, wchar_t **argv) {
       }
     };
     table(0, textures[0], inputs[0]);
-    auto createTarget = [&](DXGI_FORMAT format, UINT index) {
+    auto createTarget = [&](DXGI_FORMAT format, UINT index, D3D12_RESOURCE_STATES initial = D3D12_RESOURCE_STATE_RENDER_TARGET) {
       TextureInput input{format, format, width, height, 1, 1, 0};
-      auto *target = gpu.Texture(input, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      auto *target = gpu.Texture(input, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, initial);
       gpu.device->CreateRenderTargetView(target, nullptr, {rtvs->GetCPUDescriptorHandleForHeapStart().ptr + index * rtvStep});
       return target;
     };
@@ -487,9 +487,10 @@ int wmain(int argc, wchar_t **argv) {
       const auto tintReference = Read(outputFolder / "runtime-tint-overwrite-alpha.raw");
       if (identityReference != Read(outputFolder / "native-original.raw"))
         throw std::runtime_error("Runtime split identity differs from original captured draw");
-      auto* sharedScene = createTarget(DXGI_FORMAT_R32G32B32A32_FLOAT, 1);
-      auto* sharedProcessed = createTarget(DXGI_FORMAT_R32G32B32A32_FLOAT, 2);
-      auto* sharedAlpha = createTarget(DXGI_FORMAT_R32_FLOAT, 7);
+      const auto idle = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+      auto* sharedScene = createTarget(DXGI_FORMAT_R32G32B32A32_FLOAT, 1, idle);
+      auto* sharedProcessed = createTarget(DXGI_FORMAT_R32G32B32A32_FLOAT, 2, idle);
+      auto* sharedAlpha = createTarget(DXGI_FORMAT_R32_FLOAT, 7, idle);
       TextureInput full{DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, width, height, 1, 1, 16};
       table(7, sharedScene, full, sharedAlpha);
       table(8, sharedProcessed, full, sharedAlpha);
@@ -502,7 +503,7 @@ int wmain(int argc, wchar_t **argv) {
       std::vector<std::shared_ptr<Recording>> recorded;
       const auto firstReadback = gpu.Readbacks().size();
       for (size_t i = 0; i < 32; ++i) {
-        auto r = std::make_shared<Recording>();
+        auto r = bridge.NewRecording();
         Check(gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&r->allocator)), "Create replay allocator");
         Check(gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, r->allocator.Get(), nullptr, IID_PPV_ARGS(&r->commands)), "Create replay recording");
         gpu.list = r->commands;
@@ -513,20 +514,19 @@ int wmain(int argc, wchar_t **argv) {
         gpu.list->RSSetViewports(1, &viewport); gpu.list->RSSetScissorRects(1, &scissor);
         gpu.list->IASetVertexBuffers(0, 1, &vertexView);
         gpu.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        // Mirror the add-on's shader-readable creation, entry and exit states.
+        gpu.Transition(sharedScene, idle, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        gpu.Transition(sharedAlpha, idle, D3D12_RESOURCE_STATE_RENDER_TARGET);
         draw(scenePass.Get(), 1, 0, 7);
-        gpu.Transition(sharedScene, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        gpu.Transition(sharedAlpha, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        gpu.Transition(sharedScene, D3D12_RESOURCE_STATE_RENDER_TARGET, idle);
+        gpu.Transition(sharedAlpha, D3D12_RESOURCE_STATE_RENDER_TARGET, idle);
         if (i % 2) {
+          gpu.Transition(sharedProcessed, idle, D3D12_RESOURCE_STATE_RENDER_TARGET);
           draw(tintPass.Get(), 2, 7);
-          gpu.Transition(sharedProcessed, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+          gpu.Transition(sharedProcessed, D3D12_RESOURCE_STATE_RENDER_TARGET, idle);
         }
         draw(uiPass.Get(), 0, i % 2 ? 8 : 7);
         gpu.SaveTarget(output, outputFolder / "unused-replay-readback.raw");
-        // Every recording has identical canonical entry/exit states, including
-        // the first recording and recordings that are never submitted.
-        gpu.Transition(sharedScene, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        gpu.Transition(sharedAlpha, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        if (i % 2) gpu.Transition(sharedProcessed, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
         Check(gpu.list->Close(), "Close replay recording");
         r->resources = gpu.resources; r->descriptors = {srvs, samplers, rtvs}; r->root = root; r->pipeline = uiPass;
         recorded.push_back(std::move(r));
@@ -568,7 +568,7 @@ int wmain(int argc, wchar_t **argv) {
       report << "{\"recordings\":32,\"rounds\":3,\"shared_scene_sets\":1,\"width\":" << width
              << ",\"height\":" << height << ",\"bit_exact\":true,\"debug_errors\":0}\n";
       if (!report) throw std::runtime_error("Write captured replay result failed");
-      printf("PASS: captured runtime compositor, 32 live recordings, one shared scratch set, three reordered submissions, bit-exact identity/tint/alpha outputs, zero debug errors.\n");
+      printf("PASS: captured runtime compositor, 32 live recordings, one shared scratch set, three reordered single-call batches, bit-exact identity/tint/alpha outputs, zero debug errors.\n");
     }
     return 0;
   } catch (const std::exception &error) {
